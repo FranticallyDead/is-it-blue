@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blue Sky</title>
+<meta name="description" content="Predicts if and when tomorrow's sky will be blue.">
+<meta name="theme-color" content="#1c76d2">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Blue Sky">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1622);--ink:light-dark(#10202e,#e8f0f6);--soft:light-dark(#506373,#9fb2c1);--line:light-dark(#d5dee5,#26394a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid currentColor;outline-offset:2px}
+.w{max-width:860px;margin:auto;padding:0 18px}
+#hero{padding:16px 0 26px;transition:background .5s}
+nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+nav button{min-height:44px;padding:0 14px;border:1.5px solid currentColor;border-radius:22px;background:none}
+nav button[aria-pressed=true]{background:var(--fg);color:var(--on)}
+#place{margin-right:auto;border:0;padding:0;font-weight:650;text-decoration:underline;text-underline-offset:4px}
+h1{font-size:clamp(34px,8vw,54px);line-height:1.06;letter-spacing:-.02em;margin:44px 0 10px;text-wrap:balance}
+#why{max-width:56ch;margin:0 0 6px;font-size:17px}
+#conf{margin:0 0 34px;font-size:15px}
+#strip{display:flex;height:150px;border-radius:14px;overflow:hidden;border:1.5px solid currentColor}
+#strip button{flex:1;border:0;padding:0 0 8px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;font-size:13px}
+#strip button b{font-size:14px}
+#strip button[aria-pressed=true]{box-shadow:inset 0 0 0 3px currentColor}
+#strip button:focus-visible{outline-offset:-5px}
+#find{display:none;margin-top:12px}
+#find.open{display:block}
+#find form{display:flex;gap:8px}
+#find input{flex:1;height:44px;padding:0 14px;border-radius:10px;border:1.5px solid currentColor;background:#fff;color:#10202e;font-size:16px}
+#find form button,#hits button{min-height:44px;padding:0 14px;border:1.5px solid currentColor;border-radius:10px;background:none;text-align:left}
+#hits{display:grid;gap:6px;margin-top:8px}
+section{padding:26px 0}
+h2{font-size:21px;margin:0 0 12px}
+.row{display:grid;grid-template-columns:104px 1fr 48px;gap:12px;align-items:center;padding:9px 0}
+.bar{height:12px;border-radius:6px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:#1f7fd6}
+.row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.note{color:var(--soft);font-size:14px;max-width:66ch}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.acts button{min-height:48px;padding:0 18px;border:1.5px solid var(--ink);border-radius:10px;background:none}
+.acts button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.wide{grid-template-columns:minmax(0,1fr) auto}
+section+section{border-top:1px solid var(--line)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="hero"><div class="w">
+<nav><button id="place" aria-expanded="false">Durgapur</button><span id="days" style="display:flex;gap:8px"></span></nav>
+<div id="find"><form><input id="q" aria-label="City name" placeholder="Search a city" autocomplete="off"><button>Search</button></form><div id="hits" aria-live="polite"></div></div>
+<h1 id="ans" aria-live="polite">Checking the sky…</h1>
+<p id="why"></p><p id="conf"></p>
+<div id="strip"></div>
+</div></div>
+<div class="w">
+<section><h2 id="askT">What does the sky look like now?</h2><p id="askP" class="note" style="margin:0"></p>
+<div class="acts" id="taps"></div><p id="saved" class="note" aria-live="polite"></p></section>
+<section id="detail"></section>
+<section><h2>How often it's right</h2><div id="stats"></div></section>
+<section><h2>What it has learned</h2><div class="bar" id="prog"><i></i></div><p id="learn"></p></section>
+<section id="inst" hidden><h2>Install the app</h2><p id="instP" class="note" style="margin:0">Puts Blue Sky on your home screen or desktop, in its own window.</p><div class="acts"><button id="instB">Install</button></div></section>
+<section><h2>Your checks</h2><p class="note" style="margin:0">They are saved only in this browser. Save a backup now and then, and always before you clear browser data.</p>
+<div class="acts"><button id="save">Save backup</button><button id="open">Restore backup</button><input id="file" type="file" accept=".json,application/json" hidden></div><p id="bmsg" class="note" aria-live="polite"></p></section>
+<p class="note"><span id="cuts"></span> It is an estimate from forecasts, so haze and fog can still surprise you. Tap an hour to see what is behind it.</p>
+<p class="note">Data: <a href="https://open-meteo.com/">Open-Meteo</a>, with haze forecasts from CAMS. <span id="when"></span></p></div>
+<script>
+{
+/* ---------- Starting settings. The app adjusts these once it has enough of your checks ---------- */
+const START = {
+  haze: 1.2,    // higher = haze whitens the sky faster
+  glare: .5,    // how much strong sun whitens the sky, worse in haze (0 = off)
+  cloud: 1,     // how strongly clouds hide the blue
+  blue: 55      // score needed to count as blue
+};
+const PALE_GAP = 25;                          // pale blue starts this far below blue
+const BLOCK = {low:.95, mid:.8, high:.45};    // how much each cloud layer hides the blue
+const FULL_SUN = 15;                          // sun height (degrees) where the sky reaches full colour
+const NEED = {checks:40, days:10, each:8};    // data needed before learning starts
+const MEMORY_DAYS = 90;                       // learn only from recent checks, so seasons can change
+/* ----------------------------------------------------------------------------------------------- */
+
+const $ = id => document.getElementById(id);
+const clamp = (x,a=0,b=1) => Math.min(b,Math.max(a,x));
+const rad = Math.PI/180;
+const num = v => typeof v==='number' && isFinite(v);
+const MODELS = ['ecmwf_ifs025','gfs_seamless','icon_seamless'];
+let place = {name:'Durgapur',latitude:23.52,longitude:87.31};
+try{ const p=JSON.parse(localStorage.getItem('bluesky-place')); if(p&&num(p.latitude)&&num(p.longitude)) place=p }catch{}
+let P={...START}, learned=null, off=0, haveForecast=false, days=[], day=1, hour=null, loaded=0, run=0;
+
+// Sun height in degrees at a UTC timestamp
+function sunHeight(ms,lat,lon){
+  const d=ms/864e5+2440587.5-2451545;
+  const g=(357.529+.98560028*d)*rad, q=280.459+.98564736*d;
+  const L=(q+1.915*Math.sin(g)+.02*Math.sin(2*g))*rad, e=23.439*rad;
+  const ra=Math.atan2(Math.cos(e)*Math.sin(L),Math.cos(L)), dec=Math.asin(Math.sin(e)*Math.sin(L));
+  const h=(280.46061837+360.98564736629*d+lon)*rad-ra;
+  return Math.asin(Math.sin(lat*rad)*Math.sin(dec)+Math.cos(lat*rad)*Math.cos(dec)*Math.cos(h))/rad;
+}
+const clear = (l,m,h,k) => (1-Math.min(1,BLOCK.low*k)*l/100)*(1-Math.min(1,BLOCK.mid*k)*m/100)*(1-Math.min(1,BLOCK.high*k)*h/100);
+const airOf = (a,fog,p) => Math.exp(-p.haze*Math.max(0,(a??.5)-.1))*fog;      // no haze data: use a middling guess
+const glareOf = (alt,air,p) => 1-p.glare*Math.max(0,Math.sin(alt*rad))*(.3+.7*(1-air));   // 1 = no glare
+const sunOf = alt => { const t=clamp(alt/FULL_SUN); return t*t*(3-2*t) };
+
+// Everything the score is made of, for one hour x under settings p
+function parts(x,p){
+  const cloud=clear(x.l,x.md,x.hi,p.cloud), air=airOf(x.a,x.fog,p), sun=sunOf(x.alt), glare=glareOf(x.alt,air,p);
+  return {cloud,air,sun,glare,score:100*cloud*air*sun*glare};
+}
+function rescore(){
+  for(const D of days) for(const x of D.hours){
+    Object.assign(x,parts(x,P));
+    x.others=x.raw.map(v=>v?100*clear(...v,P.cloud)*x.air*x.sun*x.glare:null);
+  }
+}
+
+async function get(url){
+  const c=new AbortController(), t=setTimeout(()=>c.abort(),15000);
+  try{ const r=await fetch(url,{signal:c.signal}); if(!r.ok) throw Error('HTTP '+r.status); return await r.json() }
+  finally{ clearTimeout(t) }
+}
+
+async function load(){
+  const me=++run, at=`latitude=${place.latitude}&longitude=${place.longitude}&timezone=auto&forecast_days=4`;
+  $('place').textContent=place.name; $('ans').textContent='Checking the sky…';
+  $('why').textContent=$('conf').textContent=''; $('strip').replaceChildren(); $('detail').replaceChildren(); $('days').replaceChildren(); days=[]; haveForecast=false; ask();
+  const cl='cloud_cover_low,cloud_cover_mid,cloud_cover_high', api='https://api.open-meteo.com/v1/forecast?';
+  const [w,a,m]=await Promise.allSettled([
+    get(`${api}${at}&hourly=${cl},visibility`),
+    get(`https://air-quality-api.open-meteo.com/v1/air-quality?${at}&hourly=aerosol_optical_depth,pm2_5`),
+    get(`${api}${at}&hourly=${cl}&models=${MODELS}`)]);
+  if(me!==run) return;
+  if(w.status!=='fulfilled'){
+    $('ans').textContent="Couldn't get the forecast";
+    $('why').textContent=(navigator.onLine?'The weather service may be busy. Wait a minute, then ':"You're offline. Connect to the internet, then ");
+    const b=document.createElement('button'); b.textContent='try again'; b.onclick=load;
+    b.style.cssText='min-height:44px;padding:0 14px;border-radius:10px;border:1.5px solid currentColor;background:none'; $('why').append(b); return;
+  }
+  const H=w.value.hourly; off=w.value.utc_offset_seconds*1000;
+  const index=x=>{ const o={}; x?.time?.forEach((t,i)=>o[t]=i); return o };
+  const A=a.value?.hourly, Ai=index(A), M=m.value?.hourly, Mi=index(M);
+  const by={};
+  H.time.forEach((t,i)=>{
+    // Average each hour with the next, because the 11 AM block means 11 to 12
+    const avg=(arr,j)=>{ if(!arr||j==null) return null; const v=[arr[j],arr[j+1]].filter(num); return v.length?v.reduce((x,y)=>x+y)/v.length:null };
+    const alt=sunHeight(Date.parse(t+':00Z')-off+18e5,place.latitude,place.longitude);
+    if(alt<=0) return;
+    const l=avg(H.cloud_cover_low,i), md=avg(H.cloud_cover_mid,i), h=avg(H.cloud_cover_high,i);
+    if(![l,md,h].every(num)) return;
+    const aod=avg(A?.aerosol_optical_depth,Ai[t]), pm=avg(A?.pm2_5,Ai[t]);
+    const vis=avg(H.visibility,i), fog=num(vis)?clamp((vis-500)/4500):1;
+    const raw=MODELS.map(n=>{ const v=['low','mid','high'].map(k=>avg(M?.[`cloud_cover_${k}_${n}`],Mi[t])); return v.every(num)?v:null });
+    (by[t.slice(0,10)]??=[]).push({t,h:+t.slice(11,13),l,md,hi:h,a:num(aod)?aod:num(pm)?pm/120:null,fog,alt,raw});
+  });
+  days=Object.keys(by).sort().slice(0,3).map(d=>({d,hours:by[d]}));
+  day=Math.min(day,days.length-1); hour=null; loaded=Date.now(); haveForecast=true;
+  rescore(); remember();
+  $('when').textContent='Updated '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+'.';
+  draw(); ask();
+}
+
+const clock = h => (h%12||12)+(h%24<12?' AM':' PM');
+function windows(hs,min){
+  const out=[]; for(const x of hs) if(x.score>=min){ const l=out.at(-1); if(l&&l[1]===x.h) l[1]++; else out.push([x.h,x.h+1]) }
+  return out;
+}
+const say = ws => ws.map(([a,b])=>`${clock(a)} to ${clock(b)}`).join(' and ');
+const mix = (a,b,t) => a.map((v,i)=>v+(b[i]-v)*t);
+function colour(x){                                    // the shade we expect to see
+  const c=mix(mix([150,158,166],[218,224,226],x.air*.6+.2),[28,118,210],clamp(x.score/80));
+  return mix([238,170,120],c,clamp(x.sun*1.6+(1-x.cloud)*.5)).map(Math.round);
+}
+const css = c => `rgb(${c})`;
+const lum = c => { const f=c.map(v=>(v/=255)<=.03928?v/12.92:((v+.055)/1.055)**2.4); return .2126*f[0]+.7152*f[1]+.0722*f[2] };
+const inkOn = c => 1.05/(lum(c)+.05) > (lum(c)+.05)/.0544 ? '#ffffff' : '#0a1a28';
+
+function draw(){
+  $('cuts').textContent=`Each number is a blueness score out of 100: ${P.blue} or more counts as blue, ${P.blue-PALE_GAP} to ${P.blue-1} as pale blue.`;
+  const D=days[day]; if(!D) return;
+  const hs=D.hours, best=hs.reduce((a,b)=>b.score>a.score?b:a), pick=hs.find(x=>x.h===hour)||best;
+  const label=['today','tomorrow'][day]||new Date(D.d+'T12:00').toLocaleDateString('en',{weekday:'long'});
+  const blue=windows(hs,P.blue), pale=windows(hs,P.blue-PALE_GAP);
+  $('ans').textContent = blue.length ? `Yes, blue ${label} from ${say(blue)}`
+    : pale.length ? `Only pale blue ${label}, ${say(pale)}` : `No blue sky ${label}`;
+  const noon=hs.filter(x=>x.alt>=FULL_SUN), use=noon.length?noon:hs, mean=k=>use.reduce((s,x)=>s+x[k],0)/use.length;
+  const c=mean('cloud'), a=mean('air');
+  $('why').textContent = (c<.55&&c<=a ? 'Clouds are the main thing hiding the blue.' : a<.7 ? 'Haze is the main thing washing out the colour.' : 'Few clouds and fairly clean air.')
+    +` It should be bluest around ${clock(best.h)}, scoring ${Math.round(best.score)} out of 100.`
+    +(hs.some(x=>x.a!==null)?'':' Haze data is missing, so this uses an average guess for it.');
+  // Confidence: do separate weather models reach the same yes or no?
+  const votes=MODELS.map((_,i)=>hs.map(x=>x.others[i]).filter(num)).filter(v=>v.length).map(v=>Math.max(...v)>=P.blue);
+  const same=votes.filter(v=>v===(blue.length>0)).length;
+  $('conf').textContent = votes.length<2 ? "Confidence: unknown, couldn't compare weather models."
+    : `Confidence: ${same===votes.length?'high':same*2>votes.length?'medium':'low'}. ${same} of ${votes.length} weather models agree on ${blue.length?'blue':'no proper blue'}.`;
+  const bg=colour(pick), fg=inkOn(bg), hero=$('hero');
+  document.querySelector('meta[name=theme-color]').content=css(bg);
+  hero.style.cssText=`background:${css(bg)};color:${fg};--fg:${fg};--on:${fg==='#ffffff'?'#0a1a28':'#ffffff'}`;
+  $('days').replaceChildren(...days.map((x,i)=>{
+    const b=document.createElement('button'); b.textContent=['Today','Tomorrow'][i]||new Date(x.d+'T12:00').toLocaleDateString('en',{weekday:'short'});
+    b.setAttribute('aria-pressed',i===day); b.onclick=()=>{day=i;hour=null;draw()}; return b }));
+  const kept=document.activeElement?.dataset?.h;
+  $('strip').replaceChildren(...hs.map(x=>{
+    const b=document.createElement('button'), n=document.createElement('b'), s=document.createElement('span'), k=colour(x);
+    n.textContent=Math.round(x.score); s.textContent=x.h%12||12; b.append(n,s); b.dataset.h=x.h;
+    b.style.background=css(k); b.style.color=inkOn(k);
+    b.setAttribute('aria-label',`${clock(x.h)}, score ${Math.round(x.score)}`); b.setAttribute('aria-pressed',x===pick);
+    b.onclick=()=>{hour=x.h;draw()}; return b }));
+  if(kept) $('strip').querySelector(`[data-h="${kept}"]`)?.focus();
+  const t=document.createElement('h2'); t.textContent=`${clock(pick.h)} to ${clock(pick.h+1)}: ${pick.score>=P.blue?'blue':pick.score>=P.blue-PALE_GAP?'pale blue':'not blue'}`;
+  $('detail').replaceChildren(t,...[['Clear of cloud',pick.cloud],['Clean air',pick.air],['Sun is up enough',pick.sun],['Free of glare',pick.glare]].map(([n,v])=>{
+    const r=document.createElement('div'), p=Math.round(v*100); r.className='row';
+    r.innerHTML=`<span>${n}</span><div class="bar"><i style="width:${p}%"></i></div><span>${p}%</span>`; return r }));
+}
+
+/* ---------- Your checks ---------- */
+let canSave=true;
+const read=(k,d)=>{ try{ return JSON.parse(localStorage.getItem(k))??d }catch{ return d } };
+const write=(k,v)=>{ try{ localStorage.setItem(k,JSON.stringify(v)); return true }catch{ return canSave=false } };
+write('bluesky-test',1);
+const good=x=>x && /^\d{4}-\d\d-\d\dT\d\d:00$/.test(x.t) && typeof x.k==='string' && [0,1,2].includes(x.ans)
+  && [x.l,x.md,x.hi,x.fog,x.alt].every(num) && (x.a===null||num(x.a)) && [x.same,x.ahead].every(v=>v===null||typeof v==='boolean');
+let log=read('bluesky-log',[]); log=Array.isArray(log)?log.filter(good):[];
+const ANS=['Not blue','Pale blue','Blue'];
+const key=()=>place.latitude.toFixed(2)+','+place.longitude.toFixed(2);
+const localNow=()=>new Date(Date.now()+off).toISOString();
+const dayNo=t=>Date.parse(t.slice(0,10)+'T00:00Z')/864e5;
+
+// Save what the app says about tomorrow, so it can be marked honestly once tomorrow comes
+function remember(){
+  const D=days[1], today=dayNo(localNow()); if(!D) return;
+  const all=read('bluesky-ahead',{});
+  for(const k in all) if(dayNo(k.split('|')[1])<today-2) delete all[k];
+  all[key()+'|'+D.d]=Object.fromEntries(D.hours.map(x=>[x.h,x.score>=P.blue]));
+  write('bluesky-ahead',all);
+}
+
+function ask(){
+  const now=localNow(), x=haveForecast&&days[0]?.hours.find(x=>x.t===now.slice(0,13)+':00');
+  const old=x&&log.find(r=>r.k===key()&&r.t===x.t);
+  $('askP').textContent = !canSave ? "This browser won't let the page save anything, so checks can't be recorded. Private or incognito windows often cause this."
+    : !haveForecast ? 'Waiting for the forecast.'
+    : !x ? 'The sun is down here. Come back in daylight.'
+    : `Look high up, away from the sun. Only answer if you're in ${place.name} right now.`;
+  $('taps').replaceChildren(...(x&&canSave?[2,1,0]:[]).map(a=>{
+    const b=document.createElement('button'); b.textContent=ANS[a]; b.setAttribute('aria-pressed',old?.ans===a);
+    b.onclick=()=>tap(x,a); return b }));
+  $('saved').replaceChildren();
+  if(old){
+    const b=document.createElement('button'); b.textContent='Undo'; b.style.cssText='min-height:44px;padding:0 10px;border:0;background:none;text-decoration:underline';
+    b.onclick=()=>{ log=log.filter(r=>r!==old); changed() };
+    $('saved').append(`Saved for ${clock(x.h)}: ${ANS[old.ans].toLowerCase()}.`,b);
+  }
+}
+function tap(x,ans){
+  const old=log.find(r=>r.k===key()&&r.t===x.t);
+  if(old) old.ans=ans;
+  else{
+    const ahead=read('bluesky-ahead',{})[key()+'|'+x.t.slice(0,10)]?.[x.h];
+    log.push({k:key(),t:x.t,ans,l:x.l,md:x.md,hi:x.hi,a:x.a,fog:x.fog,alt:x.alt,same:x.score>=P.blue,ahead:ahead??null});
+  }
+  changed();
+}
+function changed(){ write('bluesky-log',log); study(); rescore(); if(haveForecast) remember(); draw(); ask() }
+
+/* ---------- Learning ---------- */
+const GRID=[]; 
+for(const haze of [.3,.6,.9,1.2,1.6,2,2.5]) for(const glare of [0,.25,.5,.75,1]) for(const cloud of [.6,.8,1,1.2]) for(const blue of [40,45,50,55,60,65,70])
+  GRID.push({haze,glare,cloud,blue});
+const isStart=p=>Object.keys(START).every(k=>p[k]===START[k]);
+// Pull towards the starting settings, so a handful of odd days can't drag them far
+const pull=p=>1.5*(((p.haze-START.haze)/.8)**2+((p.glare-START.glare)/.4)**2+((p.cloud-START.cloud)/.3)**2+((p.blue-START.blue)/10)**2);
+const miss=(yes,z)=>Math.log1p(Math.exp(yes?-z:z));
+
+function study(){
+  P={...START}; learned=null;
+  const newest=Math.max(...log.map(r=>dayNo(r.t)));
+  const use=log.filter(r=>r.a!==null && dayNo(r.t)>newest-MEMORY_DAYS), ds=[...new Set(use.map(r=>r.t.slice(0,10)))].sort();
+  const blues=use.filter(r=>r.ans===2).length;
+  const got={checks:use.length,days:ds.length,blues,others:use.length-blues};
+  if(use.length>=NEED.checks && ds.length>=NEED.days && Math.min(blues,got.others)>=NEED.each){
+    // Split into 5 blocks of days. Each block is judged with settings learned from the other four.
+    const F=5, fold=use.map(r=>Math.floor(ds.indexOf(r.t.slice(0,10))*F/ds.length));
+    const runs=(isStart(START)&&GRID.some(isStart)?GRID:[START,...GRID]).map(p=>{
+      const loss=Array(F).fill(0), hit=Array(F).fill(0);
+      use.forEach((r,i)=>{ const s=parts(r,p).score;
+        loss[fold[i]]+=miss(r.ans===2,(s-p.blue)/8)+miss(r.ans>=1,(s-p.blue+PALE_GAP)/8);
+        hit[fold[i]]+=(s>=p.blue)===(r.ans===2) });
+      return {p,loss,hit,sum:loss.reduce((a,b)=>a+b),pull:pull(p)} });
+    const top=skip=>runs.reduce((b,x)=>{ const v=x.sum-(skip<0?0:x.loss[skip])+x.pull; return v<b.v?{v,x}:b },{v:Infinity}).x;
+    const base=runs.find(x=>isStart(x.p)); let L=0,H=0,L0=0,H0=0;
+    for(let f=0;f<F;f++){ const x=top(f); L+=x.loss[f]; H+=x.hit[f]; L0+=base.loss[f]; H0+=base.hit[f] }
+    // It must also beat always giving your most common answer, or random taps could pass
+    const best=top(-1).p, better=L<L0*.97 && H>=H0 && H>=Math.max(blues,got.others)+.05*use.length && !isStart(best);
+    learned={better,mine:H,start:H0,n:use.length}; if(better) P={...best};
+  }
+  report(got);
+}
+
+function report(got){
+  const pct=(a,b)=>`${a} of ${b} (${Math.round(100*a/b)}%)`;
+  const rows=[], line=(n,v)=>{ const r=document.createElement('div'); r.className='row wide'; const a=document.createElement('span'), b=document.createElement('span'); a.textContent=n; b.textContent=v; r.append(a,b); rows.push(r) };
+  const ok=(rs,f)=>rs.filter(r=>r[f]===(r.ans===2)).length;
+  const ah=log.filter(r=>r.ahead!==null), sm=log.filter(r=>r.same!==null);
+  if(ah.length) line('Predicted the day before',pct(ok(ah,'ahead'),ah.length));
+  if(sm.length) line('Predicted the same day',pct(ok(sm,'same'),sm.length));
+  // Rival: guess that each hour looks like it did the day before
+  const pairs=ah.map(r=>[r,log.find(o=>o.k===r.k&&dayNo(o.t)===dayNo(r.t)-1&&Math.abs(o.t.slice(11,13)-r.t.slice(11,13))<=1)]).filter(p=>p[1]);
+  if(pairs.length){
+    line('Same checks: just guessing "like yesterday"',pct(pairs.filter(([r,o])=>(r.ans===2)===(o.ans===2)).length,pairs.length));
+    line('Same checks: this app, the day before',pct(ok(pairs.map(p=>p[0]),'ahead'),pairs.length));
+  }
+  const n=document.createElement('p'); n.className='note';
+  n.textContent=!log.length?'No checks yet. Tap what you see above, a few times a day.'
+    :(log.length<30?'Too few checks to trust these numbers yet. ':'')+'Counts whether it got "blue or not blue" right. Pale counts as not blue.'+(ah.length?'':' To test day-before predictions, open the app each evening.');
+  $('stats').replaceChildren(...rows,n);
+  $('prog').firstElementChild.style.width=Math.min(100,100*got.checks/NEED.checks)+'%';
+  $('learn').textContent = !learned
+    ? `Checks: ${got.checks} (needs ${NEED.checks}). Days: ${got.days} (needs ${NEED.days}). It needs at least ${NEED.each} blue skies (you have ${got.blues}) and ${NEED.each} that aren't (you have ${got.others}). Until then it uses the starting settings.`
+    : learned.better
+    ? `Using settings learned from your sky. On days held back from learning, they got ${pct(learned.mine,learned.n)} right, against ${pct(learned.start,learned.n)} for the starting settings. Haze strength ${START.haze} → ${P.haze}, glare ${START.glare} → ${P.glare}, cloud ${START.cloud} → ${P.cloud}, blue cut-off ${START.blue} → ${P.blue}.`
+    : `Tested ${learned.n} checks. New settings didn't do clearly better on days held back from learning, so the starting settings stay. It tries again after every check.`;
+}
+
+$('save').onclick=()=>{
+  const u=URL.createObjectURL(new Blob([JSON.stringify({app:'blue-sky',version:1,checks:log},null,1)],{type:'application/json'}));
+  const a=document.createElement('a'); a.href=u; a.download=`blue-sky-backup-${localNow().slice(0,10)}.json`; a.click(); setTimeout(()=>URL.revokeObjectURL(u),5e3);
+  $('bmsg').textContent=`Backup sent to your downloads. Checks in it: ${log.length}.`;
+};
+$('open').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; e.target.value=''; if(!f) return;
+  try{
+    const list=JSON.parse(await f.text()).checks.filter(good), have=new Set(log.map(r=>r.k+r.t)); let n=0;
+    for(const r of list) if(!have.has(r.k+r.t)){ have.add(r.k+r.t); log.push(r); n++ }
+    log.sort((a,b)=>a.t<b.t?-1:1); changed(); $('bmsg').textContent=`Checks added: ${n}. Already here: ${list.length-n}.`;
+  }catch{ $('bmsg').textContent="That file isn't a blue sky backup. Nothing was changed." }
+};
+
+$('place').onclick=()=>{ const o=$('find').classList.toggle('open'); $('place').setAttribute('aria-expanded',o); if(o) $('q').focus() };
+$('find').querySelector('form').onsubmit=async e=>{
+  e.preventDefault(); const q=$('q').value.trim(); if(!q) return; $('hits').textContent='Searching…';
+  try{
+    const r=(await get('https://geocoding-api.open-meteo.com/v1/search?count=5&name='+encodeURIComponent(q))).results||[];
+    if(!r.length){ $('hits').textContent='No city found. Check the spelling.'; return }
+    $('hits').replaceChildren(...r.map(p=>{
+      const b=document.createElement('button'); b.textContent=[p.name,p.admin1,p.country].filter(Boolean).join(', ');
+      b.onclick=()=>{ place={name:p.name,latitude:p.latitude,longitude:p.longitude};
+        try{localStorage.setItem('bluesky-place',JSON.stringify(place))}catch{}
+        $('find').classList.remove('open'); $('place').setAttribute('aria-expanded',false); $('hits').replaceChildren(); $('q').value=''; load() };
+      return b }));
+  }catch{ $('hits').textContent="Search didn't work. Check your connection and try again." }
+};
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden && loaded && Date.now()-loaded>18e5) load() });
+/* ---------- Install and offline ---------- */
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+navigator.storage?.persist?.().catch(()=>{});      // ask the browser not to clear the checks when space runs low
+let offer=null;
+const installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+addEventListener('beforeinstallprompt',e=>{ e.preventDefault(); offer=e; $('inst').hidden=false });
+addEventListener('appinstalled',()=>{ $('inst').hidden=true });
+$('instB').onclick=async()=>{ if(!offer) return; offer.prompt(); await offer.userChoice; offer=null; $('inst').hidden=true };
+if(!installed && /iPhone|iPad/.test(navigator.userAgent)){
+  $('inst').hidden=false; $('instB').hidden=true; $('instP').textContent='In Safari, tap Share, then Add to Home Screen. Do this before you start your checks, because the installed app keeps its own.';
+}
+
+setInterval(()=>{ if(!haveForecast) return; if(days[0]&&days[0].d!==localNow().slice(0,10)) load(); else ask() },6e4);
+study(); load();
+}
+</script>
+</body>
+</html>
