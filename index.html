@@ -65,7 +65,8 @@ section+section{border-top:1px solid var(--line)}
 <div class="acts" id="taps"></div><p id="saved" class="note" aria-live="polite"></p></section>
 <section id="detail"></section>
 <section><h2>How often it's right</h2><div id="stats"></div></section>
-<section><h2>What it has learned</h2><div class="bar" id="prog"><i></i></div><p id="learn"></p></section>
+<section><h2>Learned from weather archives</h2><p id="arch" style="margin:0"></p></section>
+<section><h2>Learned from your checks</h2><div class="bar" id="prog"><i></i></div><p id="learn"></p></section>
 <section id="inst" hidden><h2>Install the app</h2><p id="instP" class="note" style="margin:0">Puts Blue Sky on your home screen or desktop, in its own window.</p><div class="acts"><button id="instB">Install</button></div></section>
 <section><h2>Your checks</h2><p class="note" style="margin:0">They are saved only in this browser. Save a backup now and then, and always before you clear browser data.</p>
 <div class="acts"><button id="save">Save backup</button><button id="open">Restore backup</button><input id="file" type="file" accept=".json,application/json" hidden></div><p id="bmsg" class="note" aria-live="polite"></p></section>
@@ -82,6 +83,7 @@ const START = {
 };
 const PALE_GAP = 25;                          // pale blue starts this far below blue
 const BLOCK = {low:.95, mid:.8, high:.45};    // how much each cloud layer hides the blue
+const ARCHIVE_DAYS = 90;                      // how much forecast history to learn from
 const FULL_SUN = 15;                          // sun height (degrees) where the sky reaches full colour
 const NEED = {checks:40, days:10, each:8};    // data needed before learning starts
 const MEMORY_DAYS = 90;                       // learn only from recent checks, so seasons can change
@@ -112,7 +114,7 @@ const sunOf = alt => { const t=clamp(alt/FULL_SUN); return t*t*(3-2*t) };
 
 // Everything the score is made of, for one hour x under settings p
 function parts(x,p){
-  const cloud=clear(x.l,x.md,x.hi,p.cloud), air=airOf(x.a,x.fog,p), sun=sunOf(x.alt), glare=glareOf(x.alt,air,p);
+  const cloud=clamp(clear(x.l,x.md,x.hi,p.cloud)+(x.fix||0)), air=airOf(x.a,x.fog,p), sun=sunOf(x.alt), glare=glareOf(x.alt,air,p);
   return {cloud,air,sun,glare,score:100*cloud*air*sun*glare};
 }
 function rescore(){
@@ -134,9 +136,9 @@ async function load(){
   $('why').textContent=$('conf').textContent=''; $('strip').replaceChildren(); $('detail').replaceChildren(); $('days').replaceChildren(); days=[]; haveForecast=false; ask();
   const cl='cloud_cover_low,cloud_cover_mid,cloud_cover_high', api='https://api.open-meteo.com/v1/forecast?';
   const [w,a,m]=await Promise.allSettled([
-    get(`${api}${at}&hourly=${cl},visibility`),
+    get(`${api}${at}&hourly=${cl},visibility,shortwave_radiation`),
     get(`https://air-quality-api.open-meteo.com/v1/air-quality?${at}&hourly=aerosol_optical_depth,pm2_5`),
-    get(`${api}${at}&hourly=${cl}&models=${MODELS}`)]);
+    get(`${api}${at}&hourly=${cl},shortwave_radiation&models=${MODELS}`)]);
   if(me!==run) return;
   if(w.status!=='fulfilled'){
     $('ans').textContent="Couldn't get the forecast";
@@ -158,13 +160,16 @@ async function load(){
     const aod=avg(A?.aerosol_optical_depth,Ai[t]), pm=avg(A?.pm2_5,Ai[t]);
     const vis=avg(H.visibility,i), fog=num(vis)?clamp((vis-500)/4500):1;
     const raw=MODELS.map(n=>{ const v=['low','mid','high'].map(k=>avg(M?.[`cloud_cover_${k}_${n}`],Mi[t])); return v.every(num)?v:null });
-    (by[t.slice(0,10)]??=[]).push({t,h:+t.slice(11,13),l,md,hi:h,a:num(aod)?aod:num(pm)?pm/120:null,fog,alt,raw});
+    // Sunshine is stored as the average of the hour before, so the 11 AM block is the 12 PM value
+    const next=H.time[i+1], rad=[H.shortwave_radiation?.[i+1],...MODELS.map(n=>M?.[`shortwave_radiation_${n}`]?.[Mi[next]])].map(v=>num(v)?v:null);
+    (by[t.slice(0,10)]??=[]).push({t,h:+t.slice(11,13),l,md,hi:h,a:num(aod)?aod:num(pm)?pm/120:null,fog,alt,raw,rad});
   });
   days=Object.keys(by).sort().slice(0,3).map(d=>({d,hours:by[d]}));
   day=Math.min(day,days.length-1); hour=null; loaded=Date.now(); haveForecast=true;
-  rescore(); remember();
+  arch=savedArchive(); correct(); rescore(); remember();
   $('when').textContent='Updated '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+'.';
-  draw(); ask();
+  draw(); ask(); showArchive();
+  if(!arch) learnArchive(me);
 }
 
 const clock = h => (h%12||12)+(h%24<12?' AM':' PM');
@@ -226,7 +231,7 @@ const read=(k,d)=>{ try{ return JSON.parse(localStorage.getItem(k))??d }catch{ r
 const write=(k,v)=>{ try{ localStorage.setItem(k,JSON.stringify(v)); return true }catch{ return canSave=false } };
 write('bluesky-test',1);
 const good=x=>x && /^\d{4}-\d\d-\d\dT\d\d:00$/.test(x.t) && typeof x.k==='string' && [0,1,2].includes(x.ans)
-  && [x.l,x.md,x.hi,x.fog,x.alt].every(num) && (x.a===null||num(x.a)) && [x.same,x.ahead].every(v=>v===null||typeof v==='boolean');
+  && [x.l,x.md,x.hi,x.fog,x.alt].every(num) && (x.a===null||num(x.a)) && (x.fix===undefined||num(x.fix)) && [x.same,x.ahead].every(v=>v===null||typeof v==='boolean');
 let log=read('bluesky-log',[]); log=Array.isArray(log)?log.filter(good):[];
 const ANS=['Not blue','Pale blue','Blue'];
 const key=()=>place.latitude.toFixed(2)+','+place.longitude.toFixed(2);
@@ -264,13 +269,102 @@ function tap(x,ans){
   if(old) old.ans=ans;
   else{
     const ahead=read('bluesky-ahead',{})[key()+'|'+x.t.slice(0,10)]?.[x.h];
-    log.push({k:key(),t:x.t,ans,l:x.l,md:x.md,hi:x.hi,a:x.a,fog:x.fog,alt:x.alt,same:x.score>=P.blue,ahead:ahead??null});
+    log.push({k:key(),t:x.t,ans,l:x.l,md:x.md,hi:x.hi,a:x.a,fog:x.fog,alt:x.alt,fix:x.fix||0,same:x.score>=P.blue,ahead:ahead??null});
   }
   changed();
 }
 function changed(){ write('bluesky-log',log); study(); rescore(); if(haveForecast) remember(); draw(); ask() }
 
-/* ---------- Learning ---------- */
+/* ---------- Learning from weather archives ----------
+   For the last 90 days, compare the sunshine each model predicted the day before with the sunshine
+   satellites measured. That shows how far to trust each model here, and its regular mistakes. */
+const SOURCES=['best_match',...MODELS];       // the first is the forecast the app normally uses
+let arch=null, archState='';
+const clearSun=alt=>{ const c=Math.sin(alt*rad); return 1098*c*Math.exp(-.057/c) };     // sunshine under a clear sky, W/m2
+const p95=v=>[...v].sort((a,b)=>a-b)[Math.floor(v.length*.95)];
+
+// rows: {d: day, o: measured clearness, f: [clearness predicted by each source, or null]}
+function fitSources(rows){
+  return SOURCES.map((_,j)=>{
+    const R=rows.filter(x=>x.f[j]!==null); if(R.length<100) return null;
+    const ref=p95(R.map(x=>x.f[j])); if(!(ref>.2)) return null;
+    const X=R.map(x=>Math.min(1,x.f[j]/ref)), mx=X.reduce((a,b)=>a+b)/X.length, my=R.reduce((a,x)=>a+x.o,0)/X.length;
+    let xy=2, xx=2;                           // starting at 2 and 2 leans towards "no correction"
+    X.forEach((x,i)=>{ xy+=(x-mx)*(R[i].o-my); xx+=(x-mx)**2 });
+    const b=clamp(xy/xx), a=my-b*mx;
+    const err=X.reduce((s,x,i)=>s+(clamp(a+b*x)-R[i].o)**2,0)/X.length;
+    return {ref,a,b,w:1/(err+.005)};
+  });
+}
+const fixed=(c,k)=>clamp(c.a+c.b*Math.min(1,k/c.ref));
+function blend(fit,f){ let s=0,w=0; fit.forEach((c,j)=>{ if(c&&f[j]!==null){ s+=c.w*fixed(c,f[j]); w+=c.w } }); return w?s/w:null }
+
+function judge(rows){
+  const ds=[...new Set(rows.map(x=>x.d))].sort(), F=5; if(ds.length<30) return null;
+  const block=new Map(ds.map((d,i)=>[d,Math.floor(i*F/ds.length)]));
+  let before=0, after=0, n=0;
+  for(let f=0;f<F;f++){
+    const fit=fitSources(rows.filter(x=>block.get(x.d)!==f)); if(!fit[0]) return null;
+    for(const x of rows) if(block.get(x.d)===f && x.f[0]!==null){
+      before+=Math.abs(Math.min(1,x.f[0]/fit[0].ref)-x.o); after+=Math.abs(blend(fit,x.f)-x.o); n++ }
+  }
+  if(!n) return null;
+  return {fit:fitSources(rows),days:ds.length,before:100*before/n,after:100*after/n,better:after<before*.97};
+}
+
+function savedArchive(){ const x=read('bluesky-archive',null); return x&&x.v===1&&x.k===key()&&x.day===localNow().slice(0,10)&&x.r?x.r:null }
+
+async function learnArchive(me){
+  archState='Comparing past forecasts with satellite measurements…'; showArchive();
+  try{
+    const iso=n=>new Date(Date.now()-n*864e5).toISOString().slice(0,10);
+    const at=`latitude=${place.latitude}&longitude=${place.longitude}&timezone=GMT&hourly=`;
+    const [p,q]=await Promise.all([
+      get(`https://previous-runs-api.open-meteo.com/v1/forecast?${at}shortwave_radiation_previous_day1&models=${SOURCES}&past_days=${ARCHIVE_DAYS}&forecast_days=1`),
+      get(`https://satellite-api.open-meteo.com/v1/archive?${at}shortwave_radiation&models=satellite_radiation_seamless&start_date=${iso(ARCHIVE_DAYS)}&end_date=${iso(1)}`)]);
+    if(me!==run) return;
+    const seen=q.hourly[Object.keys(q.hourly).find(k=>k.startsWith('shortwave_radiation'))], when={}; q.hourly.time.forEach((t,i)=>when[t]=i);
+    const said=SOURCES.map(n=>p.hourly[`shortwave_radiation_previous_day1_${n}`]);
+    const rows=[];
+    p.hourly.time.forEach((t,i)=>{
+      const o=seen?.[when[t]], ms=Date.parse(t+':00Z')-18e5, alt=sunHeight(ms,place.latitude,place.longitude);
+      if(!num(o)||alt<10) return; const c=clearSun(alt);
+      rows.push({d:new Date(ms+off).toISOString().slice(0,10),o:o/c,f:said.map(v=>num(v?.[i])?v[i]/c:null)});
+    });
+    if(rows.length){ const top=p95(rows.map(x=>x.o)); if(!(top>.2)) throw Error('no sunshine data'); rows.forEach(x=>x.o=Math.min(1,x.o/top)) }
+    arch=judge(rows);
+    if(!arch) archState="The archives don't have enough data for this place yet, so forecasts are used as they are.";
+    else write('bluesky-archive',{v:1,k:key(),day:localNow().slice(0,10),r:arch});
+  }catch(e){
+    if(me!==run) return;
+    archState="Couldn't load the archives this time, so forecasts are used as they are. It tries again next time you open the app.";
+    console.warn('Archive learning:',e);
+  }
+  correct(); rescore(); remember(); draw(); ask(); showArchive();
+}
+
+// Shift each hour's cloud figure to the corrected, weighted mix of all the models
+function correct(){
+  for(const D of days) for(const x of D.hours){
+    x.fix=0; if(!arch?.better) continue;
+    const c=clearSun(Math.max(x.alt,1)), main=clear(x.l,x.md,x.hi,START.cloud); let s=0,w=0;
+    [[x.l,x.md,x.hi],...x.raw].forEach((v,j)=>{
+      const f=arch.fit[j]; if(!f||!v||x.rad[j]===null) return;
+      const k=Math.min(1,x.rad[j]/c/f.ref), good=clear(...v,START.cloud);
+      s+=f.w*(x.alt<10?good:clamp(good*clamp(fixed(f,x.rad[j]/c)/Math.max(k,.1),.5,1.5))); w+=f.w });
+    if(w) x.fix=s/w-main;
+  }
+}
+function showArchive(){
+  if(!arch){ $('arch').textContent=archState; return }
+  const names=['the standard forecast','ECMWF (Europe)','GFS (USA)','ICON (Germany)'], w=arch.fit.map(f=>f?f.w:0), top=w.indexOf(Math.max(...w));
+  const nums=`${arch.before.toFixed(1)} to ${arch.after.toFixed(1)} points out of 100`;
+  $('arch').textContent=arch.better
+    ? `Compared ${arch.days} days of day-before forecasts with satellite measurements. Correcting and mixing the models cut the typical sunshine error from ${nums}, tested on days held back from learning. Most trusted here: ${names[top]}. This correction is now in your scores.`
+    : `Compared ${arch.days} days of day-before forecasts with satellite measurements. Correcting them didn't clearly help (error went from ${nums}), so forecasts are used as they are.`;
+}
+
+/* ---------- Learning from your checks ---------- */
 const GRID=[]; 
 for(const haze of [.3,.6,.9,1.2,1.6,2,2.5]) for(const glare of [0,.25,.5,.75,1]) for(const cloud of [.6,.8,1,1.2]) for(const blue of [40,45,50,55,60,65,70])
   GRID.push({haze,glare,cloud,blue});
